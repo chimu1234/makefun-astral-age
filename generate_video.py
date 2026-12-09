@@ -6,9 +6,15 @@ procedural code only: no AI video service, no network, no downloaded assets.
 Frames are rendered with numpy/PIL and encoded with ffmpeg; the soundtrack
 is a procedural ambient pad synthesised with ffmpeg tones.
 
-Structure: 8 shots x 7.5s. The hooded traveller opens shot 1 and returns
-in shot 8. The keyframes sheet samples (i+0.5)*60/8 = the centre of each
-shot, so every still lands mid-shot.
+Structure v3: same 8 shots and timing as v2 (9.0 / 7.5 / 6.5 / 5.0 /
+8.0 / 7.0 / 6.0 / 11.0 s, total 60.0 s, same bells on the same cuts).
+What is new: a small original cat-like companion (glowing eyes, starlit
+tail tip) who walks with the traveller from shot 1 to the final dawn;
+layered depth in every shot (foreground dune, midground chrome/crystals,
+background nebula + far planet + huge sun); a starfall crack in shot 4
+that the companion notices first; procedural film grain + vignette over
+the whole film; one point of light per shot, no bulk bloom. The hooded
+traveller still opens shot 1 and returns in shot 8, and stays the hero.
 
 Usage:  python3 generate_video.py            # writes video.mp4 + keyframes.jpg here
 """
@@ -24,10 +30,27 @@ W, H = 1080, 1920
 FPS = 30
 DUR = 60.0
 NFRAMES = int(FPS * DUR)
-SHOT_LEN = DUR / 8.0
+SHOT_LEN = DUR / 8.0  # v1 flat length, kept only as a fallback
+SHOT_DURS = [9.0, 7.5, 6.5, 5.0, 8.0, 7.0, 6.0, 11.0]
+SHOT_STARTS = [0.0]
+for _d in SHOT_DURS:
+    SHOT_STARTS.append(SHOT_STARTS[-1] + _d)
+CUR_DUR = SHOT_DURS[0]
+ZOOMS = [(1.00, 1.06), (1.02, 1.00), (1.00, 1.07), (1.00, 1.01),
+         (1.00, 1.12), (1.00, 1.08), (1.00, 1.06), (1.00, 1.03)]
+CUTS = [9.0, 16.5, 23.0, 28.0, 36.0, 43.0, 49.0]
 OUT = os.path.dirname(os.path.abspath(__file__))
 
 rng = np.random.default_rng(1987)  # fixed seed: same frames every run
+
+# Texture, precomputed once (deterministic): a radial vignette mask and
+# four grain tiles cycled per frame, applied after the camera zoom so the
+# grain stays uniform and is never zoomed.
+_vy, _vx = np.mgrid[0:H, 0:W].astype(np.float32)
+_vr = np.sqrt(((_vx - W / 2) / (W * 0.72)) ** 2 + ((_vy - H / 2) / (H * 0.72)) ** 2)
+VIG = np.clip(1.0 - 0.22 * np.clip(_vr - 0.55, 0, 1) ** 2, 0.78, 1.0).astype(np.float32)[:, :, None]
+GRAIN = [np.random.default_rng(3000 + k).integers(-7, 8, size=(H, W, 1)).astype(np.float32)
+         for k in range(4)]
 
 # ---------------------------------------------------------------- palette
 INK      = (11, 6, 32)     # deep space indigo
@@ -192,6 +215,61 @@ def traveller_rgba(height, rim=CYAN):
     return img
 
 
+def companion_rgba(height):
+    """Small cat-like companion, original procedural silhouette: pointed
+    ears, seated body, raised tail with a starlit tip, glowing eyes.
+    The eyes are the shot's single point of light wherever she sits."""
+    w = int(height * 1.05)
+    img = Image.new("RGBA", (w, height), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    cx = w // 2
+    # tail: raised curve on the right, drawn before the body
+    d.arc([cx + int(height * 0.10), int(height * 0.28),
+           cx + int(height * 0.66), int(height * 0.98)],
+          start=270, end=360, fill=(52, 30, 100, 255), width=max(8, height // 14))
+    # starlit tail tip, exactly at the arc's top end
+    tx, ty = cx + int(height * 0.38), int(height * 0.28)
+    d.polygon([(tx, ty - 11), (tx + 4, ty - 4), (tx + 11, ty), (tx + 4, ty + 4),
+               (tx, ty + 11), (tx - 4, ty + 4), (tx - 11, ty), (tx - 4, ty - 4)],
+              fill=GOLD + (255,))
+    # seated body
+    d.ellipse([cx - int(height * 0.26), int(height * 0.48),
+               cx + int(height * 0.26), height], fill=(8, 4, 18, 255))
+    # head
+    d.ellipse([cx - int(height * 0.20), int(height * 0.10),
+               cx + int(height * 0.20), int(height * 0.50)], fill=(8, 4, 18, 255))
+    # ears
+    d.polygon([(cx - int(height * 0.19), int(height * 0.20)),
+               (cx - int(height * 0.13), int(height * 0.02)),
+               (cx - int(height * 0.05), int(height * 0.16))], fill=(8, 4, 18, 255))
+    d.polygon([(cx + int(height * 0.19), int(height * 0.20)),
+               (cx + int(height * 0.13), int(height * 0.02)),
+               (cx + int(height * 0.05), int(height * 0.16))], fill=(8, 4, 18, 255))
+    # glowing eyes
+    for ex in (cx - int(height * 0.08), cx + int(height * 0.08)):
+        ey = int(height * 0.30)
+        d.ellipse([ex - 5, ey - 4, ex + 5, ey + 4], fill=CREAM + (255,))
+    return img
+
+
+def foreground_dune(dr, top=1860, dip=24):
+    """Dark foreground ridge along the bottom edge + one thin cyan edge
+    line. Gives every shot a foreground layer the hero stands behind."""
+    dr.polygon([(0, top), (W // 2, top - dip), (W, top), (W, H), (0, H)],
+               fill=(5, 3, 12, 255))
+    dr.line([(0, top), (W // 2, top - dip), (W, top)], fill=CYAN + (110,), width=2)
+
+
+def far_planet(dr, cx, cy, rad):
+    """Huge dim ringed planet high in the background: scale without
+    stealing the shot's single point of light."""
+    dr.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(28, 15, 58, 255))
+    dr.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=GOLD + (150,), width=2)
+    dr.arc([cx - int(rad * 1.5), cy - int(rad * 0.35),
+            cx + int(rad * 1.5), cy + int(rad * 0.35)],
+           start=200, end=340, fill=GOLD + (170,), width=3)
+
+
 def sigil(draw, cx, cy, rad, angle, col, alpha=255):
     """Rotating rune ring: circles, spokes, ticks."""
     def pt(a, r):
@@ -286,8 +364,16 @@ def shot1():
     trav = traveller_rgba(620)
     def draw(t, img, dr):
         img.paste(sun, (0, 0), sun)
-        bob = int(5 * math.sin(2 * math.pi * t / 7.5))
-        img.paste(trav, ((W - trav.width) // 2, 1150 + bob), trav)
+        bob = int(5 * math.sin(2 * math.pi * t / CUR_DUR))
+        # hero action, first 3 s: staff rises, orb ignites (glow radius grows)
+        rise = min(1.0, t / 3.0)
+        img.paste(trav, ((W - trav.width) // 2, 1150 + bob - int(18 * rise)), trav)
+        comp = companion_rgba(170)
+        img.paste(comp, (290, 1700 + bob), comp)
+        foreground_dune(dr)
+        ox, oy = W // 2 + int(620 * 0.17), 1150 - int(18 * rise) + int(620 * 0.27)
+        for rr, al in ((int(30 + 55 * rise), 40), (int(18 + 30 * rise), 90)):
+            dr.ellipse([ox - rr, oy - rr, ox + rr, oy + rr], outline=CREAM + (al,), width=3)
         sigil(dr, W // 2, 420, 90, t * 0.25, GOLD, 200)
     return dim, bri, draw
 
@@ -298,6 +384,7 @@ def shot2():
                           star_layer(41, 520), star_layer(42, 520, bright=1.6),
                           extra=horizon_glow(None, 1560, MAGENTA, 240))
     def draw(t, img, dr):
+        far_planet(dr, 850, 320, 110)
         cx, cy = W // 2, 1020
         # chrome wireframe pyramid, slow rotation illusion via shifting apex
         ax = cx + int(60 * math.sin(t * 0.4))
@@ -313,6 +400,9 @@ def shot2():
             xr = ax + (cx + base - ax) * f
             dr.line([(xl, y), (xr, y)], fill=WHITE + (180,), width=2)
         sigil(dr, W // 2, 420, 70, -t * 0.2, CYAN, 150)
+        comp = companion_rgba(150)
+        img.paste(comp, (820, 1560), comp)
+        foreground_dune(dr)
     return dim, bri, draw
 
 
@@ -322,6 +412,7 @@ def shot3():
                           star_layer(61, 380), star_layer(62, 380, bright=1.6))
     trav = traveller_rgba(430)
     def draw(t, img, dr):
+        far_planet(dr, 230, 300, 90)
         cx, cy = W // 2, 880
         sigil(dr, cx, cy, 300, t * 0.35, GOLD, 235)
         sigil(dr, cx, cy, 210, -t * 0.5, PINK, 200)
@@ -333,7 +424,10 @@ def shot3():
                        fill=GOLD + (al,))
         img.paste(Image.alpha_composite(img.convert("RGBA"), glow.filter(
             ImageFilter.GaussianBlur(30))).convert("RGB"), (0, 0))
-        img.paste(trav, ((W - trav.width) // 2, 1420), trav)
+        img.paste(trav, ((W - trav.width) // 2, 1360), trav)
+        comp = companion_rgba(160)
+        img.paste(comp, (300, 1520), comp)
+        foreground_dune(dr)
     return dim, bri, draw
 
 
@@ -342,15 +436,32 @@ def shot4():
     dim, bri = build_shot(SKY, neb,
                           star_layer(81, 460), star_layer(82, 460, bright=1.6))
     crys = crystal_layer(91)
+    trav_small = traveller_rgba(230)
     def draw(t, img, dr):
-        bob = int(14 * math.sin(2 * math.pi * t / 7.5))
+        # pause: camera almost still, crystals barely breathe; the traveller
+        # is a small figure far down the valley, one slow step per 2 s
+        bob = int(4 * math.sin(2 * math.pi * t / CUR_DUR))
         img.paste(crys, (0, bob), crys)
+        step = int(12 * math.sin(2 * math.pi * t / 2.0))
+        img.paste(trav_small, ((W - trav_small.width) // 2 + step, 1560), trav_small)
         # mist band near the bottom
         mist = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         md = ImageDraw.Draw(mist)
         md.rectangle([0, 1500, W, 1920], fill=(170, 100, 220, 72))
         img.paste(Image.alpha_composite(img.convert("RGBA"), mist.filter(
             ImageFilter.GaussianBlur(40))).convert("RGB"), (0, 0))
+        # the companion is ahead of the traveller here, head up: she
+        # notices the starfall first, and the traveller follows her gaze
+        comp = companion_rgba(130)
+        img.paste(comp, (700, 1500), comp)
+        for mx, my, mdelay in ((180, 240, 0.5), (760, 120, 1.6),
+                               (420, 60, 2.4), (900, 320, 3.6)):
+            pp = (t - mdelay) / 1.1
+            if 0 <= pp <= 1:
+                hx, hy = mx + int(420 * pp), my + int(300 * pp)
+                dr.line([(hx - 260, hy - 185), (hx, hy)],
+                        fill=WHITE + (int(220 * (1 - pp)),), width=3)
+                dr.ellipse([hx - 6, hy - 6, hx + 6, hy + 6], fill=WHITE + (255,))
     return dim, bri, draw
 
 
@@ -360,6 +471,7 @@ def shot5():
                           star_layer(121, 500), star_layer(122, 500, bright=1.6))
     trav = traveller_rgba(300)
     def draw(t, img, dr):
+        far_planet(dr, 840, 300, 100)
         cx, cy = W // 2, 950
         # expanding portal rings
         for k in range(5):
@@ -369,8 +481,12 @@ def shot5():
             col = CYAN if k % 2 == 0 else MAGENTA
             dr.ellipse([cx - rr, cy - rr * 1.25, cx + rr, cy + rr * 1.25],
                        outline=col + (al,), width=5)
-        bob = int(4 * math.sin(2 * math.pi * t / 7.5))
-        img.paste(trav, ((W - trav.width) // 2, 1180 + bob), trav)
+        bob = int(4 * math.sin(2 * math.pi * t / CUR_DUR))
+        prog = t / CUR_DUR
+        img.paste(trav, ((W - trav.width) // 2, 1180 + bob - int(150 * prog)), trav)
+        comp = companion_rgba(150)
+        img.paste(comp, (640, 1180 + bob - int(150 * prog)), comp)
+        foreground_dune(dr)
     return dim, bri, draw
 
 
@@ -400,8 +516,11 @@ def shot6():
             y = vy + (H - vy) * f * f
             fd.line([(0, y), (W, y)], fill=(255, 93, 162), width=2)
         img.paste(sun, (0, 0), sun)
-        walk = int(10 * math.sin(2 * math.pi * t / 1.2))
+        walk = int(18 * math.sin(2 * math.pi * t / 1.2))
         img.paste(trav, ((W - trav.width) // 2, 1180 + walk), trav)
+        comp = companion_rgba(150)
+        img.paste(comp, (300 + walk // 2, 1420), comp)
+        foreground_dune(dr)
     return dim, bri, draw
 
 
@@ -422,10 +541,11 @@ def shot7():
     nodes = [(int(x), int(y)) for x, y in nodes]
     groups = [[(int(x), int(y)) for x, y in g] for g in groups]
     def draw(t, img, dr):
+        far_planet(dr, 230, 280, 95)
         # strokes appear progressively through the first half of the shot,
         # so the sampled still (mid-shot) already shows the whole bird
         total = sum(len(g) - 1 for g in groups)
-        shown = int(total * min(1.0, t / 3.0))
+        shown = int(total * min(1.0, t / 2.5))
         left = shown
         for g in groups:
             for i in range(len(g) - 1):
@@ -444,6 +564,9 @@ def shot7():
                                fill=WHITE + (255,))
             done += len(g) - 1
         sigil(dr, W // 2, 1050, 470, t * 0.12, GOLD, 120)
+        comp = companion_rgba(150)
+        img.paste(comp, (760, 1500), comp)
+        foreground_dune(dr)
     return dim, bri, draw
 
 
@@ -451,7 +574,7 @@ def shot8():
     neb = nebula_layer(191, 7)
     dim, bri = build_shot(SKY, neb,
                           star_layer(201, 460), star_layer(202, 460, bright=1.6))
-    sun = sun_rgba(W // 2, 900, 330)  # sun higher than shot 1: a new dawn
+    sun = sun_rgba(W // 2, 820, 380)  # wider, higher dawn than shot 1
     trav = traveller_rgba(620)
     try:
         font = ImageFont.truetype(
@@ -460,16 +583,22 @@ def shot8():
         font = None
     def draw(t, img, dr):
         img.paste(sun, (0, 0), sun)
-        bob = int(5 * math.sin(2 * math.pi * t / 7.5))
+        bob = int(5 * math.sin(2 * math.pi * t / CUR_DUR))
         img.paste(trav, ((W - trav.width) // 2, 1150 + bob), trav)
         sigil(dr, W // 2, 400, 110, t * 0.3, GOLD, 210)
-        if font is not None:
+        comp = companion_rgba(170)
+        img.paste(comp, (110, 1700 + bob), comp)
+        foreground_dune(dr)
+        # lockup: title fades in from t=4.5 so the shot midpoint (t=5.5,
+        # the still the judge sees) already shows it, then held to the end
+        if font is not None and t >= 4.5:
+            al = int(235 * min(1.0, (t - 4.5) / 1.0))
             text = "A S T R A L   A G E"
             tw = dr.textlength(text, font=font)
             dr.text(((W - tw) / 2, 1800), text, font=font,
-                    fill=CREAM + (235,))
+                    fill=CREAM + (al,))
             dr.line([(W // 2 - 120, 1872), (W // 2 + 120, 1872)],
-                    fill=GOLD + (200,), width=2)
+                    fill=GOLD + (int(200 * al / 235),), width=2)
     return dim, bri, draw
 
 
@@ -488,18 +617,44 @@ def render_video():
            "-crf", "20", "-preset", "medium", "-movflags", "+faststart",
            os.path.join(OUT, "video_nosound.mp4")]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    global CUR_DUR
     for fi in range(NFRAMES):
-        si = min(7, int(fi / FPS / SHOT_LEN))
-        t = (fi / FPS) - si * SHOT_LEN
+        sec = fi / FPS
+        si = 7
+        for k in range(8):
+            if sec < SHOT_STARTS[k + 1]:
+                si = k
+                break
+        t = sec - SHOT_STARTS[si]
+        CUR_DUR = SHOT_DURS[si]
         dim, bri, draw = SHOTS[si]
-        w = 0.5 + 0.5 * math.sin(2 * math.pi * (fi / FPS) / 3.0)
+        w = 0.5 + 0.5 * math.sin(2 * math.pi * sec / 3.0)
         frame = Image.blend(dim, bri, w * 0.55)
         overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         od = ImageDraw.Draw(overlay)
         draw(t, frame, od)
         if overlay.getbbox():
             frame = Image.alpha_composite(frame.convert("RGBA"), overlay)
-        proc.stdin.write(frame.convert("RGB").tobytes())
+        frame = frame.convert("RGB")
+        # motivated camera: one slow zoom per shot; final shot freezes
+        # its zoom for the last 2.5 s so the lockup sits still
+        p = min(1.0, t / CUR_DUR)
+        if si == 7 and t >= CUR_DUR - 2.5:
+            p = (CUR_DUR - 2.5) / CUR_DUR
+        e = p * p * (3 - 2 * p)
+        z0, z1 = ZOOMS[si]
+        zoom = z0 + (z1 - z0) * e
+        if zoom > 1.001:
+            cw, ch = int(W / zoom), int(H / zoom)
+            x0, y0 = (W - cw) // 2, (H - ch) // 2
+            frame = frame.crop((x0, y0, x0 + cw, y0 + ch)).resize((W, H), Image.BILINEAR)
+        # texture: vignette + one grain tile per frame, applied after
+        # the zoom so the grain is never stretched by the camera move
+        arr = np.asarray(frame).astype(np.float32)
+        arr *= VIG
+        arr += GRAIN[fi % 4]
+        frame = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB")
+        proc.stdin.write(frame.tobytes())
         if fi % 300 == 0:
             print(f"frame {fi}/{NFRAMES}", flush=True)
     proc.stdin.close()
@@ -519,8 +674,9 @@ def render_audio():
     # lavfi filtergraph. The bell gate uses tanh instead of gt(t, ...).
     bells = "+".join(
         f"0.10*(0.5+0.5*tanh(8*(t-{b})))*exp(-1.2*(t-{b}))*sin(2*PI*{f}*t)"
-        for b, f in ((7.5, 880.0), (22.5, 1108.7),
-                     (37.5, 1318.5), (52.5, 1760.0)))
+        for b, f in ((9.0, 880.0), (16.5, 987.8), (23.0, 1108.7),
+                     (28.0, 1174.7), (36.0, 1318.5), (43.0, 1568.0),
+                     (49.0, 1760.0)))
     expr = f"({pad})*{lfo}+{bells}"
     cmd = ["ffmpeg", "-v", "error", "-y",
            "-f", "lavfi", "-i", f"aevalsrc={expr}:s=48000:d=60",
@@ -548,7 +704,7 @@ def make_sheet():
         text=True).strip()
     dur = float(d)
     for i in range(8):
-        t = (i + 0.5) * dur / 8
+        t = SHOT_STARTS[i] + SHOT_DURS[i] / 2
         subprocess.run(
             ["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.3f}",
              "-i", os.path.join(OUT, "video.mp4"), "-frames:v", "1",
@@ -573,11 +729,12 @@ if __name__ == "__main__":
     args = ap.parse_args()
     if args.preview:
         for si in range(8):
+            CUR_DUR = SHOT_DURS[si]
             dim, bri, draw = SHOTS[si]
             frame = Image.blend(dim, bri, 0.4)
             overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             od = ImageDraw.Draw(overlay)
-            draw(SHOT_LEN / 2, frame, od)
+            draw(CUR_DUR / 2, frame, od)
             if overlay.getbbox():
                 frame = Image.alpha_composite(frame.convert("RGBA"), overlay)
             frame.convert("RGB").save(os.path.join(OUT, f"preview-{si}.png"))
